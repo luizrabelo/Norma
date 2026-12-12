@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/luizrabelo/norma/llm"
 )
 
 func toolUse(id, name string) llm.Message {

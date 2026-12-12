@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/luizrabelo/norma/llm"
+	"github.com/luizrabelo/norma/permission"
+	"github.com/luizrabelo/norma/tool"
 )
 
 // QueryInput is a fully-resolved request to run the loop.

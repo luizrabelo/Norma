@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/noa"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/luizrabelo/norma/llm"
+	"github.com/luizrabelo/norma/noa"
+	"github.com/luizrabelo/norma/tool"
 )
 
 // The scripted simAgent models a model that either cooperates perfectly or does

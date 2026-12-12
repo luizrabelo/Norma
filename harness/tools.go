@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/luizrabelo/norma/llm"
+	"github.com/luizrabelo/norma/permission"
+	"github.com/luizrabelo/norma/tool"
 )
 
 // rawInputTool is the optional opt-out from schema validation. Discovered by

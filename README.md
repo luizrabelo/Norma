@@ -6,7 +6,9 @@ You point it at any model (via the **Anthropic** *or* **OpenAI** wire format), d
 
 **What you get out of the box:** dual-format streaming, a fail-closed tool system with the standard file/shell toolset, a four-stage permission pipeline, automatic context-window management, lifecycle hooks, subagents, MCP, plan mode, long-term memory, a skill system, background tasks, and multi-agent coordination — all behind one stateful `Session`.
 
-Module path: `github.com/Autumn-27/norma` · Go 1.23+ (uses `iter`).
+Module path: `github.com/luizrabelo/norma` · Go 1.23+ (uses `iter`).
+
+> **Maintained fork:** this repository is the `luizrabelo` fork of [Autumn-27/Norma](https://github.com/Autumn-27/Norma), with the module renamed to `github.com/luizrabelo/norma`. Upstream tags up to `v0.4.4` still carry the old module path and cannot be consumed under the new one; releases from `v0.4.5` onwards are tagged here.
 
 ## Packages
 

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/tool"
+	"github.com/luizrabelo/norma/permission"
+	"github.com/luizrabelo/norma/tool"
 )
 
 func TestControllerTransitions(t *testing.T) {

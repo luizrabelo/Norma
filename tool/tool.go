@@ -47,6 +47,15 @@ type ToolContext struct {
 	// DEBIAN_FRONTEND — see tool.nonInteractiveEnv), which override any value
 	// inherited for those four keys. Naming one here is how a host takes it back.
 	Env []string
+	// PermContext and CanUseTool carry the run's permission policy into the
+	// tool call. The harness always sets them. Meta-tools that invoke other
+	// tools (ExecuteExtraTool) use them to run the *inner* tool through the
+	// full permission pipeline under its real name, instead of inheriting the
+	// wrapper's verdict. Nil PermContext means the caller is invoking the tool
+	// directly, outside the harness policy — equivalent in trust to calling
+	// the inner tool directly; hosts doing that own the gating.
+	PermContext *permission.Context
+	CanUseTool  permission.CanUseTool
 }
 
 func (tc *ToolContext) progress(msg string) {

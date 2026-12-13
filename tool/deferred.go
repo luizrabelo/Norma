@@ -216,9 +216,38 @@ func NewSearchExtraTools(reg *Registry, deferred []string) CoreTool {
 
 // NewExecuteExtraTool builds the always-loaded invoker for deferred tools. It runs
 // the named tool from reg, but only if it is currently in the unlock set. Schema is
-// validated before the call. unlock may be nil (then every registry tool is
-// callable — no gating).
+// validated before the call. A nil unlock set unlocks nothing (fail-closed).
+//
+// Permission evaluation: the wrapper itself is not the security boundary. When
+// the harness supplies the run's permission context on the ToolContext, the
+// inner tool is evaluated through the full permission pipeline under its real
+// name (mode, host allow/deny rules, its own CheckPermissions verdict, and the
+// interactive approval callback) before it runs — a deferred Bash therefore
+// gets exactly the gating a direct Bash call gets. The wrapper's ReadOnly
+// question is likewise delegated to the inner tool so plan mode denies
+// mutating deferred tools at the outer stage already. Without a harness
+// permission context (direct Call by host code), no inner evaluation happens;
+// that path is trusted host code, equivalent to calling the inner tool
+// directly.
 func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
+	resolve := func(in json.RawMessage) (CoreTool, json.RawMessage, bool) {
+		var args struct {
+			ToolName string          `json:"tool_name"`
+			Params   json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(in, &args); err != nil || args.ToolName == "" {
+			return nil, nil, false
+		}
+		t, ok := reg.Get(args.ToolName)
+		if !ok {
+			return nil, nil, false
+		}
+		params := args.Params
+		if len(params) == 0 {
+			params = json.RawMessage("{}")
+		}
+		return t, params, true
+	}
 	return Build(Spec{
 		Name: ExecuteExtraToolName,
 		Description: "Invoke a deferred tool discovered via " + SearchExtraToolsName +
@@ -237,6 +266,16 @@ func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
 			},
 			"required": []any{"tool_name"},
 		},
+		// Read-only only when the inner tool is read-only for these params, so
+		// plan mode refuses mutating deferred tools at the outer stage.
+		ReadOnly: func(in json.RawMessage) bool {
+			t, params, ok := resolve(in)
+			return ok && t.IsReadOnly(params)
+		},
+		// The wrapper's own verdict is deliberately permissive: the binding
+		// decision is the inner evaluation in Run (below), under the inner
+		// tool's name. Returning a verdict here (e.g. Ask) would prompt about
+		// the envelope instead of the actual operation.
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
@@ -255,7 +294,7 @@ func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
 			if !ok {
 				return Errorf("Error: unknown tool " + args.ToolName), nil
 			}
-			if unlock != nil && !unlock.Has(args.ToolName) {
+			if unlock == nil || !unlock.Has(args.ToolName) {
 				return Errorf("Error: tool " + args.ToolName +
 					" is not unlocked in this session — load the skill that provides it first."), nil
 			}
@@ -265,6 +304,29 @@ func NewExecuteExtraTool(reg *Registry, unlock *UnlockSet) CoreTool {
 			}
 			if err := ValidateInput(t.InputSchema(), params); err != nil {
 				return Errorf("Error: invalid params for " + args.ToolName + ": " + err.Error()), nil
+			}
+			// Evaluate the inner tool through the full permission pipeline
+			// under its real name whenever the harness supplied the policy.
+			if tc != nil && tc.PermContext != nil {
+				pctx := *tc.PermContext
+				dec := permission.Evaluate(ctx, permission.Request{
+					ToolName:     args.ToolName,
+					Input:        params,
+					IsReadOnly:   t.IsReadOnly(params),
+					ToolDecision: t.CheckPermissions(ctx, params, pctx),
+					Ctx:          pctx,
+					Ask:          tc.CanUseTool,
+				})
+				if dec.Behavior != permission.Allow {
+					msg := dec.Message
+					if msg == "" {
+						msg = "denied"
+					}
+					return Errorf("Tool call was not permitted: " + msg), nil
+				}
+				if len(dec.UpdatedInput) > 0 {
+					params = dec.UpdatedInput
+				}
 			}
 			return t.Call(ctx, params, tc)
 		},

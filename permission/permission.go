@@ -85,7 +85,7 @@ type Request struct {
 // over every mode, including bypass.
 func Evaluate(ctx context.Context, req Request) Decision {
 	// Stage 1 — deny rules (absolute priority).
-	if matchRule(req.Ctx.Disallowed, req.ToolName) {
+	if matchRule(req.Ctx.Disallowed, req.ToolName, req.Input) {
 		return Denied("denied: tool '" + req.ToolName + "' is disallowed by policy")
 	}
 	// A tool that hard-denies (e.g. failed self-validation) is also absolute.
@@ -105,7 +105,7 @@ func Evaluate(ctx context.Context, req Request) Decision {
 	}
 
 	// Stage 3 — allow rules and mode-based auto-allows.
-	if matchRule(req.Ctx.Allowed, req.ToolName) {
+	if matchRule(req.Ctx.Allowed, req.ToolName, req.Input) {
 		return Allowed()
 	}
 	if req.Ctx.Mode == ModeAcceptEdits && editTools[req.ToolName] {
@@ -135,17 +135,104 @@ func Evaluate(ctx context.Context, req Request) Decision {
 	return Denied("denied: no approval handler configured for '" + req.ToolName + "'")
 }
 
-// matchRule reports whether toolName matches any rule. A rule is either a bare
-// tool name, "*" (any), or "Name(...)" whose Name part matches.
-func matchRule(rules []string, toolName string) bool {
+// matchRule reports whether a call to toolName with the given input matches
+// any rule. A rule is "*", a bare tool name, or "Name(spec)" where spec
+// constrains the textual content of the call (see matchContentSpec). A
+// content-bearing rule matches only when the spec actually matches the input
+// content: it never degrades to a bare name match (fail-closed).
+func matchRule(rules []string, toolName string, input json.RawMessage) bool {
+	var text string
+	textOK := false
 	for _, r := range rules {
 		r = strings.TrimSpace(r)
 		if r == "*" || r == toolName {
 			return true
 		}
-		if i := strings.IndexByte(r, '('); i > 0 && r[:i] == toolName {
+		i := strings.IndexByte(r, '(')
+		if i <= 0 || !strings.HasSuffix(r, ")") || r[:i] != toolName {
+			continue
+		}
+		spec := strings.TrimSpace(r[i+1 : len(r)-1])
+		if spec == "" {
+			return true // "Name()" is a bare name rule
+		}
+		if !textOK {
+			text, textOK = inputText(input)
+		}
+		if textOK && matchContentSpec(spec, text) {
 			return true
 		}
 	}
 	return false
+}
+
+// inputText extracts the textual payload of a tool call for content matching:
+// the first string field among the conventional names tools use for their
+// main text argument ("command" for Bash, "path"/"file_path" for file tools,
+// etc.). ok=false when the input carries no such field.
+func inputText(input json.RawMessage) (text string, ok bool) {
+	if len(input) == 0 {
+		return "", false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(input, &obj); err != nil {
+		return "", false
+	}
+	for _, field := range []string{"command", "cmd", "text", "prompt", "query", "path", "file_path", "filePath", "url", "pattern"} {
+		raw, present := obj[field]
+		if !present {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(raw, &s); err == nil {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+// matchContentSpec matches a rule content spec against the call text.
+// Supported forms: "*" (any), "prefix:*" (text equals prefix or starts with
+// prefix followed by a space/tab, so "git:*" does not match "gitx …"), and
+// glob patterns where "*" matches any (possibly empty) run of characters.
+func matchContentSpec(spec, text string) bool {
+	if spec == "*" {
+		return true
+	}
+	if strings.HasSuffix(spec, ":*") {
+		p := spec[:len(spec)-2]
+		return text == p || strings.HasPrefix(text, p+" ") || strings.HasPrefix(text, p+"\t")
+	}
+	return globMatch(spec, text)
+}
+
+// globMatch reports whether text matches pattern, where '*' is the only
+// wildcard (any run of characters, including empty). All other bytes are
+// literal. Byte-wise; specs and call texts are short.
+func globMatch(pattern, text string) bool {
+	for {
+		if pattern == "" {
+			return text == ""
+		}
+		if pattern[0] != '*' {
+			if text == "" || text[0] != pattern[0] {
+				return false
+			}
+			return globMatch(pattern[1:], text[1:])
+		}
+		pattern = pattern[1:]
+		// Collapse consecutive stars.
+		for len(pattern) > 0 && pattern[0] == '*' {
+			pattern = pattern[1:]
+		}
+		if pattern == "" {
+			return true
+		}
+		for i := 0; i <= len(text); i++ {
+			if globMatch(pattern, text[i:]) {
+				return true
+			}
+		}
+		return false
+	}
 }

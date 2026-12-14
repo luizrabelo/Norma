@@ -94,6 +94,12 @@ func (r *Registry) List() []Skill {
 const (
 	maxSkillListingChars = 8000
 	maxSkillDescChars    = 500
+	// maxSkillFileBytes bounds a SKILL.md read by LoadDir (its body is later
+	// injected whole into the conversation on invocation).
+	maxSkillFileBytes = 1 << 20
+	// maxSkillBodyBytes bounds the injected invocation body (instructions
+	// plus caller args) returned by the Skill tool.
+	maxSkillBodyBytes = 256 << 10
 )
 
 // name returns that skill's instructions for the agent to follow.
@@ -132,6 +138,9 @@ func (r *Registry) Tool() tool.CoreTool {
 			if s.Dir != "" {
 				instructions = strings.ReplaceAll(instructions, "${SKILL_DIR}", s.Dir)
 			}
+			if len(instructions) > maxSkillBodyBytes {
+				return tool.Errorf(fmt.Sprintf("Error: skill %q instructions exceed %d bytes (%d); shorten the skill body", in.Name, maxSkillBodyBytes, len(instructions))), nil
+			}
 			// The skill's body — instructions plus any caller-supplied context. This
 			// travels in an independent user message (Result.Extra) rather than the
 			// tool_result, so it reads as standing guidance and so compaction can
@@ -140,6 +149,9 @@ func (r *Registry) Tool() tool.CoreTool {
 			body := instructions
 			if strings.TrimSpace(in.Args) != "" {
 				body += "\n\n## Additional context from the caller\n\n" + in.Args
+			}
+			if len(body) > maxSkillBodyBytes {
+				return tool.Errorf(fmt.Sprintf("Error: skill invocation body exceeds %d bytes (%d); shorten the skill or the args", maxSkillBodyBytes, len(body))), nil
 			}
 			invocation := llm.SkillInvocationMessage(s.Name, s.Dir, body)
 
@@ -224,6 +236,9 @@ func LoadDir(dir string) (*Registry, error) {
 		if path == "" {
 			continue
 		}
+		if info, statErr := os.Stat(path); statErr == nil && info.Size() > maxSkillFileBytes {
+			return nil, fmt.Errorf("skill: %s is %d bytes, over the %d-byte limit", path, info.Size(), maxSkillFileBytes)
+		}
 		data, rerr := os.ReadFile(path)
 		if rerr != nil {
 			continue
@@ -236,6 +251,12 @@ func LoadDir(dir string) (*Registry, error) {
 			s.Dir = filepath.Join(dir, e.Name())
 		} else {
 			s.Dir = dir
+		}
+		// A duplicate name in one directory is a configuration error, not a
+		// silent override: a later (repo-local) skill must never shadow an
+		// earlier (operator) one without anyone noticing.
+		if _, dup := r.Get(s.Name); dup {
+			return nil, fmt.Errorf("skill: duplicate skill name %q (from %s)", s.Name, path)
 		}
 		r.Add(s)
 	}

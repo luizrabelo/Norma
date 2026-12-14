@@ -46,8 +46,11 @@ func TruncateLargeToolOutputs(msgs []CoreMessage, tokenCount int, cfg Config, co
 		return res
 	}
 	// Aim below the threshold, not at it: landing exactly on the line would
-	// trigger again next turn for a handful of tokens.
-	target := int(float64(threshold) * 0.9)
+	// trigger again next turn for a handful of tokens. The margin also has
+	// to absorb what is appended after this stage runs — the nudge sidecar
+	// the host attaches to the same request — plus one more turn of growth
+	// before the next projection.
+	target := int(float64(threshold) * 0.85)
 
 	protectRecent := max(cfg.PreserveRecentMessages, 0)
 	cutoff := len(msgs) - protectRecent

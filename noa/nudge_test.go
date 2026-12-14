@@ -27,9 +27,9 @@ func nudgeAt(t *testing.T, tokenCount, t1Tokens int, mutate func(*CompressionSta
 
 func TestResolveAdaptiveGrowth(t *testing.T) {
 	n := DefaultConfig(200000).Nudge
-	// min(50000, max(50000, round(200000*0.05)=10000)) = 50000
-	if got := resolveAdaptiveGrowth(200000, n); got != 50000 {
-		t.Fatalf("adaptive growth for a 200k window = %d, want 50000", got)
+	// min(50000, max(2000, round(200000*0.05)=10000)) = 10000: 5% of the window.
+	if got := resolveAdaptiveGrowth(200000, n); got != 10000 {
+		t.Fatalf("adaptive growth for a 200k window = %d, want 10000", got)
 	}
 	if got := resolveAdaptiveGrowth(0, n); got != n.GrowthFloor {
 		t.Fatalf("adaptive growth with no limit = %d, want the floor", got)
@@ -38,20 +38,20 @@ func TestResolveAdaptiveGrowth(t *testing.T) {
 
 func TestGrowthFloor(t *testing.T) {
 	n := DefaultConfig(200000).Nudge
-	// max(20000, 0.45*50000=22500) = 22500
-	if got := growthFloorOf(50000, n); got != 22500 {
-		t.Fatalf("growth floor = %d, want 22500", got)
+	// max(3000, 1.5*50000=75000) = 75000
+	if got := growthFloorOf(50000, n); got != 75000 {
+		t.Fatalf("growth floor = %d, want 75000", got)
 	}
 }
 
 // Below the cadence gate the nudge stays quiet, however much is compressible.
 func TestNudgeHoldsBelowCadence(t *testing.T) {
 	d := nudgeAt(t, 100000, 60000, func(st *CompressionState, _ *Config) {
-		st.Nudge.LastNudgeShownTokens = 95000 // grew only 5000
-		st.Nudge.LastPerMessageNudgeTokens = 95000
+		st.Nudge.LastNudgeShownTokens = 98000 // grew only 2000 of the 15000 cadence step (1.5 adaptive units at a 200k window)
+		st.Nudge.LastPerMessageNudgeTokens = 98000
 	})
 	if d.ShouldInject {
-		t.Fatalf("injected despite growing only 5000 of 22500: %s", d.Reason)
+		t.Fatalf("injected despite growing only 2000 of 5000: %s", d.Reason)
 	}
 	if !strings.Contains(d.Reason, "below cadence") {
 		t.Fatalf("reason = %q, want it to name the cadence gate", d.Reason)
@@ -60,7 +60,7 @@ func TestNudgeHoldsBelowCadence(t *testing.T) {
 
 func TestNudgeFiresOnGrowthWithBacklog(t *testing.T) {
 	d := nudgeAt(t, 120000, 60000, func(st *CompressionState, _ *Config) {
-		st.Nudge.LastNudgeShownTokens = 90000 // grew 30000 > 22500
+		st.Nudge.LastNudgeShownTokens = 90000 // grew 30000 > 15000 cadence step
 		st.Nudge.LastPerMessageNudgeTokens = 90000
 	})
 	if !d.ShouldInject || d.Tier != 1 {
@@ -96,18 +96,27 @@ func TestNudgeFirstSightNeedsUsageFloor(t *testing.T) {
 	}
 }
 
-// Past the pressure band there is no growth gate — waiting for more growth is
-// not a strategy when the context is nearly full.
-func TestNudgePressureIgnoresCadence(t *testing.T) {
-	d := nudgeAt(t, 160000, 30000, func(st *CompressionState, _ *Config) {
-		st.Nudge.LastNudgeShownTokens = 159000 // grew only 1000
+// Past the pressure band the cadence gate still applies (the emergency band
+// bypasses it): dropping it meant re-nudging every time one minimum-benefit
+// chunk accumulated, a few turns apart, forever. Once a full cadence step
+// has grown, pressure injects immediately.
+func TestNudgePressureRespectsCadence(t *testing.T) {
+	held := nudgeAt(t, 160000, 30000, func(st *CompressionState, _ *Config) {
+		st.Nudge.LastNudgeShownTokens = 159000 // grew only 1000 of the 60000 pressure step (6 adaptive units at 200k)
 		st.Nudge.LastPerMessageNudgeTokens = 159000
 	})
-	if !d.ShouldInject {
-		t.Fatalf("pressure must inject regardless of cadence: %s", d.Reason)
+	if held.ShouldInject {
+		t.Fatalf("pressure injected below cadence: %s", held.Reason)
 	}
-	if !d.Breakdown.OverLimit {
+	if !held.Breakdown.OverLimit {
 		t.Fatal("OverLimit must be set at 80% usage")
+	}
+	d := nudgeAt(t, 160000, 30000, func(st *CompressionState, _ *Config) {
+		st.Nudge.LastNudgeShownTokens = 90000 // grew 70000, past the pressure cadence step
+		st.Nudge.LastPerMessageNudgeTokens = 90000
+	})
+	if !d.ShouldInject {
+		t.Fatalf("pressure must inject once the cadence step has grown: %s", d.Reason)
 	}
 }
 

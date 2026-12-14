@@ -100,10 +100,10 @@ func DefaultConfig(modelContextLimit int) Config {
 			MinContextLimitPct:    0.45,
 			EmergencyThresholdPct: 0.95,
 			GrowthRatio:           0.05,
-			GrowthFloor:           50_000,
+			GrowthFloor:           2_000,
 			GrowthCap:             50_000,
-			MinGrowthFloor:        20_000,
-			MinGrowthRatio:        0.45,
+			MinGrowthFloor:        3_000,
+			MinGrowthRatio:        1.5,
 			Tier2GrowthMultiplier: 1.5,
 		},
 		Truncate: TruncateConfig{Threshold: 0.95},
@@ -134,6 +134,11 @@ func ValidateConfig(c Config) []string {
 	if c.Nudge.MaxContextLimitPct > c.Nudge.EmergencyThresholdPct {
 		add("Nudge.MaxContextLimitPct (%g) must not exceed EmergencyThresholdPct (%g)",
 			c.Nudge.MaxContextLimitPct, c.Nudge.EmergencyThresholdPct)
+	}
+	if c.Nudge.GrowthFloor >= c.Nudge.GrowthCap {
+		add("Nudge.GrowthFloor (%d) must be below GrowthCap (%d): an equal floor and cap makes the "+
+			"adaptive growth a constant and GrowthRatio unreachable",
+			c.Nudge.GrowthFloor, c.Nudge.GrowthCap)
 	}
 	if c.Truncate.Threshold <= 0 || c.Truncate.Threshold > 1 {
 		add("Truncate.Threshold must be in (0, 1], got %g", c.Truncate.Threshold)

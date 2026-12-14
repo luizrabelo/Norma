@@ -18,10 +18,10 @@ func TestDefaultConfigMatchesSpec(t *testing.T) {
 		{"MaxContextLimitPct", c.Nudge.MaxContextLimitPct, 0.75},
 		{"MinContextLimitPct", c.Nudge.MinContextLimitPct, 0.45},
 		{"EmergencyThresholdPct", c.Nudge.EmergencyThresholdPct, 0.95},
-		{"GrowthFloor", c.Nudge.GrowthFloor, 50000},
+		{"GrowthFloor", c.Nudge.GrowthFloor, 2000},
 		{"GrowthCap", c.Nudge.GrowthCap, 50000},
-		{"MinGrowthFloor", c.Nudge.MinGrowthFloor, 20000},
-		{"MinGrowthRatio", c.Nudge.MinGrowthRatio, 0.45},
+		{"MinGrowthFloor", c.Nudge.MinGrowthFloor, 3000},
+		{"MinGrowthRatio", c.Nudge.MinGrowthRatio, 1.5},
 		{"Tier2GrowthMultiplier", c.Nudge.Tier2GrowthMultiplier, 1.5},
 		{"Truncate.Threshold", c.Truncate.Threshold, 0.95},
 		{"MinCompressRange", c.Compress.MinCompressRange, 5000},
@@ -60,6 +60,7 @@ func TestValidateConfigWarnings(t *testing.T) {
 		{"maxtier too high", func(c *Config) { c.Tiers.MaxTier = 5 }, "MaxTier"},
 		{"maxtier too low", func(c *Config) { c.Tiers.MaxTier = 1 }, "MaxTier"},
 		{"summary bounds inverted", func(c *Config) { c.Compress.MinSummaryLength = 30000 }, "MinSummaryLength"},
+		{"growth floor at cap", func(c *Config) { c.Nudge.GrowthFloor = c.Nudge.GrowthCap }, "GrowthFloor"},
 		{"attempts zero", func(c *Config) { c.MaxCompressAttempts = 0 }, "MaxCompressAttempts"},
 	}
 	for _, tc := range cases {

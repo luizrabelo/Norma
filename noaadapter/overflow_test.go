@@ -86,16 +86,10 @@ func TestIsOverflowRecognisesProviderPhrasings(t *testing.T) {
 // actual number and the mechanical valve is armed so the next view is built to
 // fit."
 //
-// Nothing does that. ParseOverflowWindow and overflowState.learn have no callers
-// anywhere in the tree: harness.Compactor.Reactive receives only the message
-// array, and IsOverflow — the one method that does see the error — throws it
-// away. So arm() always falls back to the CONFIGURED limit, which is exactly the
-// number the provider just rejected.
-//
-// Either wire learning in (IsOverflow is the natural place: it already has the
-// error) or delete the mechanism and the comment that promises it. Leaving it is
-// the worst option, because the comment describes behaviour the code does not
-// have.
+// IsOverflow is the one method that sees the provider's error text, so it mines
+// the error for the real window and records it via learn() before Reactive
+// arms the valve; arm() then keeps the learned number instead of falling back
+// to the CONFIGURED limit the provider just rejected.
 func TestOverflowLearningIsWiredIn(t *testing.T) {
 	c := &Compactor{sess: simSession(t, 200000)}
 

@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/luizrabelo/norma/permission"
@@ -31,6 +34,16 @@ type WebFetchConfig struct {
 	// InsecureTLS skips TLS certificate verification entirely (equivalent to
 	// curl -k). A blunt fallback when no CA cert is available; prefer CACert.
 	InsecureTLS bool
+	// AllowPrivateIPs disables the SSRF guard that refuses to connect to
+	// loopback/private/link-local addresses (validated on the resolved IP at
+	// dial time, so DNS rebinding does not bypass it). Set only when the host
+	// intentionally fetches intranet URLs.
+	AllowPrivateIPs bool
+	// AllowDirectRetry permits one direct (no-proxy) retry when a proxied
+	// fetch fails for a proxy-caused reason. The direct response bypasses the
+	// configured proxy and is NOT recorded by it; default false surfaces the
+	// proxy error instead.
+	AllowDirectRetry bool
 }
 
 // NewWebFetch builds the WebFetch tool: fetches a URL over HTTP(S) and returns
@@ -67,16 +80,96 @@ func NewWebFetch(cfg WebFetchConfig) CoreTool {
 
 const maxFetchBytes = 2 << 20 // 2 MiB
 
-// newFetchClient returns an HTTP client honoring the proxy / TLS config.
-func newFetchClient(cfg WebFetchConfig) *http.Client {
-	if cfg.Proxy == "" && !cfg.InsecureTLS && cfg.CACert == "" {
-		return &http.Client{}
+// ipBlocked reports whether addr is a non-public IP the SSRF guard refuses to
+// dial: loopback, RFC1918/ULA private, link-local unicast/multicast, multicast,
+// or unspecified.
+func ipBlocked(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified()
+}
+
+// dialGuardControl is a net.Dialer.Control hook validating the resolved IP at
+// dial time (post-DNS, so rebinding cannot smuggle a private address past a
+// hostname check).
+func dialGuardControl() func(network, address string, c syscall.RawConn) error {
+	return func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			host = address
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return fmt.Errorf("ssrf guard: unparsable dial address %q", address)
+		}
+		if ipBlocked(ip) {
+			return fmt.Errorf("ssrf guard: refusing to connect to non-public address %s", ip)
+		}
+		return nil
 	}
+}
+
+// validateFetchURL parses and vets a fetch target (also applied to every
+// redirect hop): http/https only, no userinfo, a hostname that is neither
+// "localhost" (or *.localhost) nor a blocked IP literal.
+func validateFetchURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("scheme must be http or https")
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("URLs with userinfo are not allowed")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, fmt.Errorf("URL has no host")
+	}
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return nil, fmt.Errorf("localhost targets are not allowed")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ipBlocked(ip) {
+		return nil, fmt.Errorf("non-public address %s is not allowed", ip)
+	}
+	return u, nil
+}
+
+func guardedRedirectPolicy(allowPrivate bool) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("stopped after 5 redirects")
+		}
+		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing https downgrade redirect to %s", req.URL.Scheme)
+		}
+		if allowPrivate {
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return fmt.Errorf("redirect scheme must be http or https")
+			}
+			return nil
+		}
+		_, err := validateFetchURL(req.URL.String())
+		return err
+	}
+}
+
+// newFetchClient returns an HTTP client honoring the proxy / TLS config. The
+// SSRF dial guard is applied whenever the client dials targets directly (no
+// proxy): with a proxy, the proxy dial itself is operator-configured and the
+// target is vetted syntactically (validateFetchURL + redirect policy) instead.
+func newFetchClient(cfg WebFetchConfig) *http.Client {
 	tr := &http.Transport{}
 	if cfg.Proxy != "" {
 		if pu, err := url.Parse(cfg.Proxy); err == nil {
 			tr.Proxy = http.ProxyURL(pu)
 		}
+	} else if !cfg.AllowPrivateIPs {
+		tr.DialContext = (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control:   dialGuardControl(),
+		}).DialContext
 	}
 	switch {
 	case cfg.InsecureTLS:
@@ -94,7 +187,7 @@ func newFetchClient(cfg WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: guardedRedirectPolicy(cfg.AllowPrivateIPs)}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -163,7 +256,7 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
 	var direct *http.Client
 	if cfg.Proxy != "" {
-		direct = newFetchClient(WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
+		direct = newFetchClient(WebFetchConfig{InsecureTLS: cfg.InsecureTLS, AllowPrivateIPs: cfg.AllowPrivateIPs})
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *ToolContext) (Result, error) {
 		var in struct {
@@ -173,7 +266,11 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		if err := json.Unmarshal(input, &in); err != nil {
 			return Result{}, err
 		}
-		if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+		if !cfg.AllowPrivateIPs {
+			if _, verr := validateFetchURL(in.URL); verr != nil {
+				return Errorf("Error: url rejected: " + verr.Error()), nil
+			}
+		} else if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
 			return Errorf("Error: url must start with http:// or https://"), nil
 		}
 		if ext := staticAssetExt(in.URL); ext != "" {
@@ -187,10 +284,10 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		}
 		req.Header.Set("user-agent", "norma/0.4")
 		resp, err := client.Do(req)
-		// One direct retry when the proxied attempt failed for a proxy-caused reason.
-		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
-		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
-		if err != nil && direct != nil && proxyLikelyErr(err) {
+		// One direct retry when the proxied attempt failed for a proxy-caused
+		// reason — only when the host opted in (AllowDirectRetry): the direct
+		// response bypasses and is NOT captured by the configured proxy.
+		if err != nil && direct != nil && cfg.AllowDirectRetry && proxyLikelyErr(err) {
 			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
 				r2.Header.Set("user-agent", "norma/0.4")
 				if resp2, err2 := direct.Do(r2); err2 == nil {

@@ -9,15 +9,21 @@ package plan
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"github.com/luizrabelo/norma/permission"
 	"github.com/luizrabelo/norma/tool"
 )
 
+// maxPlanBytes caps the plan text a model can put through ExitPlanMode (it is
+// shown to the approver and echoed back into the conversation on approval).
+const maxPlanBytes = 64 * 1024
+
 // Approver is the host's plan-approval callback (a CLI prompt, a GUI, or an
 // automated policy). It returns whether the plan is approved and, if not,
-// optional feedback for the agent to revise against.
+// optional feedback for the agent to revise against. A nil Approver fails
+// closed: ExitPlanMode then refuses to leave plan mode.
 type Approver func(ctx context.Context, plan string) (approved bool, feedback string)
 
 // Controller tracks the live permission mode for a planning session.
@@ -121,14 +127,18 @@ func ExitTool(c *Controller, approve Approver) tool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return tool.Result{}, err
 			}
+			if len(in.Plan) > maxPlanBytes {
+				return tool.Errorf(fmt.Sprintf("plan is too large (%d bytes, max %d): shorten the plan and retry", len(in.Plan), maxPlanBytes)), nil
+			}
 			if !c.InPlan() {
 				return tool.Text("Not currently in plan mode; proceeding with implementation."), nil
 			}
-			approved := true
-			feedback := ""
-			if approve != nil {
-				approved, feedback = approve(ctx, in.Plan)
+			// Fail closed: without a host approver there is nobody to approve,
+			// so exiting plan mode would silently grant the target mode.
+			if approve == nil {
+				return tool.Errorf("plan approval is not configured (no Approver wired by the host); staying in plan mode"), nil
 			}
+			approved, feedback := approve(ctx, in.Plan)
 			if approved {
 				c.approve()
 				return tool.Text("The user approved the plan. Plan mode is now exited — implement the approved plan:\n\n" + in.Plan), nil

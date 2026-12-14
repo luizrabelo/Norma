@@ -34,9 +34,9 @@ func TestLongSessionReachesTierTwo(t *testing.T) {
 	}
 	if byTier[2] == 0 {
 		t.Fatalf("a long cooperative session produced %d tier-1 blocks and no tier-2 block "+
-			"(Tier2Trigger=%d). Either the tier-2 nudge stopped firing, or its target list "+
+			"(Tier2Trigger=%d, blocks by tier %v). Either the tier-2 nudge stopped firing, or its target list "+
 			"changed shape and tierTargets no longer reads it.",
-			byTier[1], sess.Config().Tiers.Tier2Trigger)
+			byTier[1], sess.Config().Tiers.Tier2Trigger, byTier)
 	}
 	t.Logf("active blocks by tier: %v", byTier)
 }
@@ -85,23 +85,14 @@ func TestTierNudgeNamesItsTargetsInAReadableFormat(t *testing.T) {
 	t.Skip("no tier nudge fired in this run")
 }
 
-// The gap that remains: on a small window tier 2 never fires, for two reasons
-// that are both absolute constants sized for a 200K window.
-//
-//   - The session lives above MaxContextLimitPct, so decidePressure runs, and it
-//     picks the tier with the most pending tokens. Tier 1 is raw content and
-//     tier 2 is the ~10:1 summary of it, so tier 1 wins every comparison. (The
-//     count-based Tier2Trigger that exists precisely to correct this lives only
-//     in decideGrowth, which pressure skips.)
-//   - When tier 1 IS exhausted, the tier-1 summaries total a few thousand tokens
-//     — a large share of a small window, but under the flat 5000-token
-//     minPressureBenefit, so the nudge is declined as not worth a turn.
-//
-// This test documents the boundary rather than asserting a fix. If a window this
-// small is not a supported configuration, it can be deleted; if it is, the two
-// constants need to scale (see noa.TestSuppressionReleaseFitsInsideTheWindow for
-// the same pattern in the nudge cadence).
-func TestTierTwoIsUnreachableOnSmallWindows(t *testing.T) {
+// Tier 2 must stay reachable on a small window: a 40K window is a supported
+// configuration (local and cost-capped models), and a long session there
+// produces far more tier-1 summaries than a single-tier ladder can hold.
+// This used to document the opposite boundary — tier 2 never fired because
+// the pressure path always picked tier 1 and the flat minPressureBenefit
+// declined the tier-1 summaries — and now asserts the fixed behaviour
+// keeps working.
+func TestTierTwoFiresOnSmallWindows(t *testing.T) {
 	const window = 40_000
 	sess := simSession(t, window)
 	a := newSimAgent(t, sess, 1)
@@ -118,15 +109,13 @@ func TestTierTwoIsUnreachableOnSmallWindows(t *testing.T) {
 			summaryTokens += noa.DefaultCountTokens(b.Summary)
 		}
 	}
-	minBen := max(5000, window/100)
-	if byTier[2] > 0 {
-		t.Fatalf("tier 2 now fires at a %d window (blocks %v) — the documented limitation is "+
-			"fixed and this test should be replaced by an assertion that it keeps working",
-			window, byTier)
+	if byTier[2] == 0 {
+		t.Fatalf("tier 2 never fires at a %d window (blocks %v): a long small-window session "+
+			"must consolidate tier-1 summaries instead of piling them up", window, byTier)
 	}
 	t.Logf("window=%d: %d tier-1 blocks holding %d summary tokens (%.0f%% of the window), "+
-		"below the flat minPressureBenefit of %d — tier 2 is declined as not worth a turn",
-		window, byTier[1], summaryTokens, float64(summaryTokens)*100/window, minBen)
+		"%d tier-2 blocks",
+		window, byTier[1], summaryTokens, float64(summaryTokens)*100/window, byTier[2])
 }
 
 // Consolidation must actually pay: a tier-2 block has to be smaller than the

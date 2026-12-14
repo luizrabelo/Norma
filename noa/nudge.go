@@ -103,17 +103,40 @@ func DecideNudge(in DecideNudgeInput) NudgeDecision {
 		},
 	}
 
-	if pressure {
-		decidePressure(&d, tiers, cfg, minBen)
-		return d
-	}
-
 	// First sight: a session that arrives already carrying a large backlog has
 	// no baseline to have grown from, so the cadence gate would hold it back
 	// indefinitely.
 	firstSight := in.State.Nudge.LastNudgeShownTokens == 0 && baseline == 0 &&
 		usage >= cfg.Nudge.MinContextLimitPct &&
 		max(tiers[1].pending, max(tiers[2].pending, tiers[3].pending)) >= adaptive
+
+	if pressure {
+		// Pressure drops the growth band's gate, not the cadence itself: with
+		// only minPressureBenefit left, a session that stays above
+		// MaxContextLimitPct re-nudges every time one minimum-benefit chunk
+		// accumulates — a few turns apart, forever, on a context that is not
+		// full. Two things still outrank the cadence here: a best pending
+		// below the benefit floor (decidePressure names it, and waiting
+		// would not change it), and the emergency band, where the next
+		// request may not fit at all. The pressure cadence step is six
+		// growth units (~30% of the window while the adaptive unit is
+		// uncapped): at pressure the reclaim on offer is usually large, and
+		// re-asking before a substantial new one exists is the nagging this
+		// gate exists to prevent. The emergency band is the backstop.
+		bestPending := tiers[1].pending
+		if cfg.Tiers.Enabled {
+			bestPending = max(bestPending, max(tiers[2].pending, tiers[3].pending))
+		}
+		pressureFloor := max(floor, 6*adaptive)
+		if !emergency && !firstSight && growthSince < pressureFloor && bestPending >= minBen {
+			d.Reason = fmt.Sprintf("below cadence (pressure): grew %d of %d since last nudge; %s",
+				growthSince, pressureFloor, pendingSummary(tiers))
+			return d
+		}
+		decidePressure(&d, tiers, cfg, minBen)
+		return d
+	}
+
 	growthReady := firstSight || growthSince >= floor
 	if !growthReady {
 		d.Reason = fmt.Sprintf("below cadence: grew %d of %d since last nudge; %s",
@@ -162,30 +185,24 @@ func decideGrowth(d *NudgeDecision, in DecideNudgeInput, tiers map[Tier]tierPend
 	// with a handful of blocks but a nearly empty context would spend a turn
 	// consolidating for no benefit.
 	usageFloor := cfg.Nudge.MinContextLimitPct
-	t2CountReady := tiers[2].count >= cfg.Tiers.Tier2Trigger && d.ContextUsage >= usageFloor
-	t3CountReady := tiers[3].count >= cfg.Tiers.Tier3Trigger && d.ContextUsage >= usageFloor
+	// The usage floor alone would leave the count triggers dead whenever
+	// tier-1 compression keeps usage low — the pile-up of blocks is itself
+	// the signal, so a worthwhile pending (at least the minimum benefit)
+	// also satisfies the floor.
+	t2CountReady := tiers[2].count >= cfg.Tiers.Tier2Trigger &&
+		(d.ContextUsage >= usageFloor || tiers[2].pending >= cfg.minPressureBenefit())
+	t3CountReady := tiers[3].count >= cfg.Tiers.Tier3Trigger &&
+		(d.ContextUsage >= usageFloor || tiers[3].pending >= cfg.minPressureBenefit())
 
-	if tiers[1].pending >= adaptive {
-		d.ShouldInject = true
-		d.Tier = 1
-		d.Reason = fmt.Sprintf("growth: tier 1 has %d pending (>= %d); %s", tiers[1].pending, adaptive, pendingSummary(tiers))
-		return
-	}
+	// The count triggers outrank the tier-1 pending shortcut. They exist
+	// precisely because tier-1 pending (raw content) almost always exceeds
+	// tier-2 pending (its ~10:1 summaries): checking tier 1 first means the
+	// count triggers are never reached while any substantial raw backlog
+	// remains, and the ladder never consolidates. A tier whose cadence is
+	// not ready blocks rather than falling through to a lesser tier, so the
+	// spacing the trigger asks for is actually kept.
 	if cfg.Tiers.Enabled {
-		if t2CountReady || (tiers[2].pending >= tier2Threshold && tiers[2].pending > tiers[1].pending) {
-			if tierCadenceReady(in.State, 2, in.TokenCount, floor) {
-				d.ShouldInject = true
-				d.Tier = 2
-				d.TierTargetBlocks = tiers[2].blocks
-				d.Reason = fmt.Sprintf("growth: tier 2 ready (%d block(s), %d pending); %s",
-					tiers[2].count, tiers[2].pending, pendingSummary(tiers))
-				return
-			}
-			d.Reason = "blocked: T2 (cadence); " + pendingSummary(tiers)
-			return
-		}
-		if t3CountReady || (tiers[3].pending >= tier2Threshold &&
-			tiers[3].pending > tiers[2].pending && tiers[3].pending > tiers[1].pending) {
+		if t3CountReady {
 			if tierCadenceReady(in.State, 3, in.TokenCount, floor) {
 				d.ShouldInject = true
 				d.Tier = 3
@@ -197,6 +214,58 @@ func decideGrowth(d *NudgeDecision, in DecideNudgeInput, tiers map[Tier]tierPend
 			d.Reason = "blocked: T3 (cadence); " + pendingSummary(tiers)
 			return
 		}
+		if t2CountReady {
+			if tierCadenceReady(in.State, 2, in.TokenCount, floor) {
+				d.ShouldInject = true
+				d.Tier = 2
+				d.TierTargetBlocks = tiers[2].blocks
+				d.Reason = fmt.Sprintf("growth: tier 2 ready (%d block(s), %d pending); %s",
+					tiers[2].count, tiers[2].pending, pendingSummary(tiers))
+				return
+			}
+			d.Reason = "blocked: T2 (cadence); " + pendingSummary(tiers)
+			return
+		}
+	}
+
+	// Pending-based consolidation also outranks the tier-1 shortcut: tier-2
+	// pending is summary text, so once it dominates tier-1 pending the
+	// summaries are most of what the context holds, and compressing more raw
+	// content into new summaries only grows that pile. The pending
+	// comparisons keep this from firing while raw backlog dominates.
+	if cfg.Tiers.Enabled {
+		if tiers[2].pending >= tier2Threshold && tiers[2].pending > tiers[1].pending {
+			if tierCadenceReady(in.State, 2, in.TokenCount, floor) {
+				d.ShouldInject = true
+				d.Tier = 2
+				d.TierTargetBlocks = tiers[2].blocks
+				d.Reason = fmt.Sprintf("growth: tier 2 ready (%d block(s), %d pending); %s",
+					tiers[2].count, tiers[2].pending, pendingSummary(tiers))
+				return
+			}
+			d.Reason = "blocked: T2 (cadence); " + pendingSummary(tiers)
+			return
+		}
+		if tiers[3].pending >= tier2Threshold &&
+			tiers[3].pending > tiers[2].pending && tiers[3].pending > tiers[1].pending {
+			if tierCadenceReady(in.State, 3, in.TokenCount, floor) {
+				d.ShouldInject = true
+				d.Tier = 3
+				d.TierTargetBlocks = tiers[3].blocks
+				d.Reason = fmt.Sprintf("growth: tier 3 ready (%d block(s), %d pending); %s",
+					tiers[3].count, tiers[3].pending, pendingSummary(tiers))
+				return
+			}
+			d.Reason = "blocked: T3 (cadence); " + pendingSummary(tiers)
+			return
+		}
+	}
+
+	if tiers[1].pending >= adaptive {
+		d.ShouldInject = true
+		d.Tier = 1
+		d.Reason = fmt.Sprintf("growth: tier 1 has %d pending (>= %d); %s", tiers[1].pending, adaptive, pendingSummary(tiers))
+		return
 	}
 	d.Reason = "growth ready but no tier qualifies; " + pendingSummary(tiers)
 }

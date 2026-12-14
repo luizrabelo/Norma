@@ -38,7 +38,19 @@ func (c *Compactor) View(_ context.Context, msgs []llm.Message) []llm.Message {
 // compaction already recognises every provider's phrasing, so the detection is
 // borrowed rather than duplicated.
 func (c *Compactor) IsOverflow(err error) bool {
-	return compaction.New(compaction.Config{}, nil).IsOverflow(err)
+	if err == nil {
+		return false
+	}
+	overflow := compaction.New(compaction.Config{}, nil).IsOverflow(err)
+	if overflow {
+		// This is the one point that sees the provider's error text: mine it
+		// for the real window so Reactive arms the valve to the limit the
+		// provider reported, not the (just rejected) configured one.
+		if n := ParseOverflowWindow(err.Error()); n > 0 {
+			c.overflow.learn(n)
+		}
+	}
+	return overflow
 }
 
 // Reactive recovers from a prompt-too-long error.

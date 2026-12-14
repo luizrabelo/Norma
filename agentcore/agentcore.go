@@ -46,9 +46,11 @@ type Options struct {
 	// two access tools. Empty = classic behavior (all tool schemas sent).
 	DeferredTools []string
 	// UnlockSet gates which deferred tools are currently callable via
-	// ExecuteExtraTool. Nil + non-empty DeferredTools → the SDK seeds one with all
-	// DeferredTools unlocked. Hosts doing skill-gated disclosure pass their own set
-	// (seeded with the globally-available subset) and Add() to it when a skill loads.
+	// ExecuteExtraTool. Nil + non-empty DeferredTools → the SDK creates an empty
+	// (locked) set: nothing is callable until the host or a skill unlocks it via
+	// Session.UnlockSet().Add. Hosts doing skill-gated disclosure pass their own
+	// set (seeded with the globally-available subset) and Add() to it when a
+	// skill loads.
 	UnlockSet *tool.UnlockSet
 
 	// Permission policy.
@@ -337,7 +339,9 @@ func NewSession(opts Options) *Session {
 	if len(opts.DeferredTools) > 0 {
 		s.unlock = opts.UnlockSet
 		if s.unlock == nil {
-			s.unlock = tool.NewUnlockSet(opts.DeferredTools...)
+			// Secure default: locked. The host (or a skill, via the host's
+			// wiring) unlocks tools explicitly with Session.UnlockSet().Add.
+			s.unlock = tool.NewUnlockSet()
 		}
 		s.registry.Add(tool.NewSearchExtraTools(s.registry, opts.DeferredTools))
 		s.registry.Add(tool.NewExecuteExtraTool(s.registry, s.unlock))

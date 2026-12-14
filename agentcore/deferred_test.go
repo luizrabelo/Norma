@@ -63,6 +63,7 @@ func TestDeferredToolsWithheldButCallable(t *testing.T) {
 		SystemPrompt:   []string{"sys"},
 		Tools:          []tool.CoreTool{deferredEcho()},
 		DeferredTools:  []string{"echo"},
+		UnlockSet:      tool.NewUnlockSet("echo"), // explicitly unlocked by the host
 		PermissionMode: permission.ModeBypass,
 		Deps:           harness.QueryDeps{CallModel: callModel},
 	})
@@ -139,5 +140,49 @@ func TestDeferredLockedToolRejected(t *testing.T) {
 	}
 	if len(results) == 0 || !results[0].IsError {
 		t.Fatalf("locked deferred tool should be rejected, got %+v", results)
+	}
+}
+
+// TestDeferredDefaultLocked proves the secure default: with DeferredTools set
+// but no UnlockSet supplied, the SDK creates a locked set — the deferred tool
+// is rejected until the host unlocks it explicitly.
+func TestDeferredDefaultLocked(t *testing.T) {
+	turns := [][]llm.StreamEvent{
+		toolTurn("e1", tool.ExecuteExtraToolName, `{"tool_name":"echo","params":{"msg":"hi"}}`),
+		textTurn("done"),
+	}
+	var n int
+	callModel := func(_ context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		evs := turns[n]
+		n++
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for _, e := range evs {
+				if !yield(e, nil) {
+					return
+				}
+			}
+		}
+	}
+
+	sess := NewSession(Options{
+		SystemPrompt:   []string{"sys"},
+		Tools:          []tool.CoreTool{deferredEcho()},
+		DeferredTools:  []string{"echo"},
+		// No UnlockSet: must default to locked.
+		PermissionMode: permission.ModeBypass,
+		Deps:           harness.QueryDeps{CallModel: callModel},
+	})
+
+	var results []llm.ContentBlock
+	for ev, err := range sess.Prompt(context.Background(), "echo hi") {
+		if err != nil {
+			t.Fatalf("err: %v", err)
+		}
+		if ev.Kind == harness.KindToolResult {
+			results = append(results, *ev.ToolResult)
+		}
+	}
+	if len(results) == 0 || !results[0].IsError {
+		t.Fatalf("default-locked deferred tool should be rejected, got %+v", results)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,14 +57,33 @@ type Store struct {
 // NewStore returns a Store rooted at dir (created lazily on first write).
 func NewStore(dir string) *Store { return &Store{dir: dir} }
 
+// sanitizeID confines a host-supplied session/agent ID to a single path
+// component: anything outside [A-Za-z0-9_-] becomes '_', so "../" or an
+// absolute path in an ID can never escape the store directory. Legitimate
+// generated IDs (hex/UUID-like) pass through unchanged.
+func sanitizeID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "session"
+	}
+	return b.String()
+}
+
 // MainPath is the JSONL file for a top-level session.
 func (s *Store) MainPath(sessionID string) string {
-	return filepath.Join(s.dir, sessionID+".jsonl")
+	return filepath.Join(s.dir, sanitizeID(sessionID)+".jsonl")
 }
 
 // AgentPath is the sidechain JSONL file for a subagent of a session.
 func (s *Store) AgentPath(sessionID, agentID string) string {
-	return filepath.Join(s.dir, sessionID, "subagents", "agent-"+agentID+".jsonl")
+	return filepath.Join(s.dir, sanitizeID(sessionID), "subagents", "agent-"+sanitizeID(agentID)+".jsonl")
 }
 
 // Append writes records to path as JSONL, creating parent directories. It is
@@ -74,10 +94,12 @@ func (s *Store) Append(path string, recs ...Record) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// Transcripts hold full-fidelity session content (potential secrets):
+	// owner-only directories and files.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

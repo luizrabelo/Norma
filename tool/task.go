@@ -243,17 +243,37 @@ type Manager struct {
 
 func baseTaskDir() string { return filepath.Join(os.TempDir(), "norma") }
 
+// sanitizeSessionID confines a host-supplied session ID to one path
+// component under the shared temp base: separators and traversal sequences
+// can never escape it (generated IDs pass through unchanged).
+func sanitizeSessionID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
 // NewManager creates the per-session task directory and garbage-collects stale
 // directories left by previous sessions.
 func NewManager(sessionID string) (*Manager, error) {
 	if sessionID == "" {
 		sessionID = "default"
 	}
-	dir := filepath.Join(baseTaskDir(), sessionID, "tasks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dir := filepath.Join(baseTaskDir(), sanitizeSessionID(sessionID), "tasks")
+	// Owner-only: the base lives in the shared temp dir and holds task output
+	// (which can contain sensitive command output).
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	cleanStaleSessions(baseTaskDir(), sessionID)
+	cleanStaleSessions(baseTaskDir(), sanitizeSessionID(sessionID))
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		tasks:      map[string]*Task{},
@@ -340,15 +360,28 @@ func newestMTime(dir string) time.Time {
 // to a file; a watch goroutine records the exit status and (if backgrounded) a
 // completion notification.
 func (m *Manager) Spawn(spec SpawnSpec) (*Task, error) {
-	m.mu.Lock()
-	m.seq++
-	id := fmt.Sprintf("task_%d", m.seq)
-	m.mu.Unlock()
-
-	outPath := filepath.Join(m.dir, id+".output")
-	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return nil, err
+	// Allocate the output file exclusively: predictable names in a shared
+	// temp dir must never truncate a pre-planted file or follow a symlink
+	// planted at the expected path.
+	var f *os.File
+	var id, outPath string
+	for attempts := 0; attempts < 1000 && f == nil; attempts++ {
+		m.mu.Lock()
+		m.seq++
+		id = fmt.Sprintf("task_%d", m.seq)
+		m.mu.Unlock()
+		outPath = filepath.Join(m.dir, id+".output")
+		var err error
+		f, err = os.OpenFile(outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			if !os.IsExist(err) {
+				return nil, err
+			}
+			f = nil // name taken (stale or planted): try the next sequence
+		}
+	}
+	if f == nil {
+		return nil, fmt.Errorf("task manager: could not allocate an output file under %s", m.dir)
 	}
 
 	kind := spec.Kind

@@ -45,7 +45,11 @@ func NewStore(dir string) *Store { return &Store{Dir: dir} }
 
 const indexFile = "MEMORY.md"
 
-func (s *Store) ensure() error { return os.MkdirAll(s.Dir, 0o755) }
+func (s *Store) ensure() error { return os.MkdirAll(s.Dir, 0o700) }
+
+// maxMemoryFileBytes bounds a single memory file read by Scan/Read (a planted
+// multi-GB .md in the store dir must not be slurped into memory).
+const maxMemoryFileBytes = 4 << 20
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
@@ -84,6 +88,9 @@ func (s *Store) Read(name string) (Memory, error) {
 }
 
 func (s *Store) readFile(path string) (Memory, error) {
+	if info, err := os.Stat(path); err == nil && info.Size() > maxMemoryFileBytes {
+		return Memory{}, fmt.Errorf("memory: %s exceeds %d byte limit", filepath.Base(path), maxMemoryFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Memory{}, err
@@ -108,7 +115,7 @@ func (s *Store) Save(m Memory) error {
 		return fmt.Errorf("memory: name is required")
 	}
 	path := filepath.Join(s.Dir, slug(m.Name)+".md")
-	if err := os.WriteFile(path, []byte(renderFrontmatter(m)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(renderFrontmatter(m)), 0o600); err != nil {
 		return err
 	}
 	return s.rebuildIndex()
@@ -124,7 +131,7 @@ func (s *Store) Index() string {
 }
 
 func (s *Store) rebuildIndex() error {
-	return os.WriteFile(filepath.Join(s.Dir, indexFile), []byte(s.buildIndex()), 0o644)
+	return os.WriteFile(filepath.Join(s.Dir, indexFile), []byte(s.buildIndex()), 0o600)
 }
 
 func (s *Store) buildIndex() string {

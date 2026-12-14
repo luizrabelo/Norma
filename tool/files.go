@@ -34,6 +34,54 @@ func NewRead() CoreTool {
 
 const maxLineLen = 2000
 
+// maxFileBytes bounds file-tools memory use: Read/Edit/MultiEdit refuse files
+// larger than this instead of slurping them whole into memory first (a
+// hostile checkout can plant a multi-GB "source file"), and Write refuses
+// oversized content. 32 MiB is far above any plausible source file.
+const maxFileBytes = 32 << 20
+
+// readFileCapped stats the file first and refuses oversized inputs before
+// reading any bytes.
+func readFileCapped(path string) ([]byte, error) {
+	if info, err := os.Stat(path); err == nil && info.Size() > maxFileBytes {
+		return nil, fmt.Errorf("file is %d bytes, over the %d-byte limit for file tools (use Grep or a shell command with approval to inspect it)", info.Size(), maxFileBytes)
+	}
+	return os.ReadFile(path)
+}
+
+// writeFileAtomic writes data via a temp file in the same directory +
+// rename, so a crash mid-write never leaves a truncated target. An existing
+// file's permissions are preserved (new files get 0644); a symlink at path is
+// replaced itself rather than followed to its target.
+func writeFileAtomic(path string, data []byte) error {
+	if len(data) > maxFileBytes {
+		return fmt.Errorf("content is %d bytes, over the %d-byte limit for file tools", len(data), maxFileBytes)
+	}
+	dir := filepath.Dir(path)
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(dir, ".norma-write-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once renamed away
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
 func runRead(_ context.Context, input json.RawMessage, tc *ToolContext) (Result, error) {
 	var in struct {
 		FilePath string `json:"file_path"`
@@ -51,7 +99,7 @@ func runRead(_ context.Context, input json.RawMessage, tc *ToolContext) (Result,
 	if info.IsDir() {
 		return Errorf(fmt.Sprintf("Error: %s is a directory, not a file. Use LS or Glob to list its contents.", in.FilePath)), nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readFileCapped(path)
 	if err != nil {
 		return Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
 	}
@@ -181,7 +229,7 @@ func runWrite(_ context.Context, input json.RawMessage, tc *ToolContext) (Result
 			return Errorf(fmt.Sprintf("Error creating directory: %v", err)), nil
 		}
 	}
-	if err := os.WriteFile(path, []byte(in.Content), 0o644); err != nil {
+	if err := writeFileAtomic(path, []byte(in.Content)); err != nil {
 		return Errorf(fmt.Sprintf("Error writing %s: %v", in.FilePath, err)), nil
 	}
 	verb := "Created"
@@ -225,7 +273,7 @@ func runEdit(_ context.Context, input json.RawMessage, tc *ToolContext) (Result,
 		return Errorf("Error: old_string and new_string are identical"), nil
 	}
 	path := resolvePath(tc, in.FilePath)
-	data, err := os.ReadFile(path)
+	data, err := readFileCapped(path)
 	if err != nil {
 		return Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
 	}
@@ -243,7 +291,7 @@ func runEdit(_ context.Context, input json.RawMessage, tc *ToolContext) (Result,
 	} else {
 		updated = strings.Replace(content, in.OldString, in.NewString, 1)
 	}
-	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+	if err := writeFileAtomic(path, []byte(updated)); err != nil {
 		return Errorf(fmt.Sprintf("Error writing %s: %v", in.FilePath, err)), nil
 	}
 	return Text(fmt.Sprintf("Edited %s (%d replacement(s))", in.FilePath, count)), nil

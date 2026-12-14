@@ -48,8 +48,13 @@ func TestMemGuardCatchesOrphanedDescendant(t *testing.T) {
 // command that never leaked, so a group over the cheap bound must be confirmed
 // against Pss before it dies.
 func TestMemGuardSparesSharedPages(t *testing.T) {
-	// Between the two measures: sum(RSS) ~880 MiB is over, Pss ~145 MiB is not.
-	t.Setenv("AGENT_CORE_TASK_MEM_CAP", "400m")
+	// Between the two measures: sum(RSS) ~790 MiB is over, Pss ~130 MiB is not.
+	// The cap must also clear the pre-fork growth peak, where the parent alone
+	// (RSS == Pss, nothing shared yet) reaches ~380 MiB while its string
+	// doubles — a tick landing there with a lower cap kills the task before
+	// the forks exist, which is the guard working as designed, not a spare
+	// it failed to make. 600m sits between that peak and the summed RSS.
+	t.Setenv("AGENT_CORE_TASK_MEM_CAP", "600m")
 	m := newTestManager(t)
 	task, err := m.Spawn(SpawnSpec{Command: forkShared})
 	if err != nil {
@@ -67,7 +72,7 @@ func TestMemGuardSparesSharedPages(t *testing.T) {
 	for time.Now().Before(deadline) {
 		rss = pgrpRSS([]int{pgid})[pgid]
 		pss, ok = pgrpPSS(pgid)
-		if ok && rss > 400<<20 && pss < 300<<20 {
+		if ok && rss > 600<<20 && pss < 300<<20 {
 			break
 		}
 		if info, ok := m.Get(task.ID); ok && info.Status.Terminal() {
@@ -76,7 +81,7 @@ func TestMemGuardSparesSharedPages(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !ok || rss <= 400<<20 || pss >= 400<<20 {
+	if !ok || rss <= 600<<20 || pss >= 600<<20 {
 		t.Skipf("workload did not land between the two measures on this host (rss=%dMiB pss=%dMiB ok=%v)", rss>>20, pss>>20, ok)
 	}
 

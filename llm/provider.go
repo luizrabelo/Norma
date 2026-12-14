@@ -226,6 +226,15 @@ func NewProvider(cfg Config) (Provider, error) {
 	}
 }
 
+// defaultResponseHeaderTimeout bounds the wait for the provider's first
+// response headers. The cloned DefaultTransport leaves this at zero (no
+// deadline), so a peer that accepts the connection but never responds would
+// hang the call until the caller's context ends — and hosts that pass no
+// deadline get no bound at all. Streaming bodies are unaffected: headers
+// arrive immediately, the per-token stream may run arbitrarily long subject
+// to the caller's context.
+const defaultResponseHeaderTimeout = 60 * time.Second
+
 // defaultHTTPClient builds the built-in HTTP client. A non-empty proxy
 // ("http://", "https://" or "socks5://") routes every request through it;
 // an empty proxy falls back to the standard *_PROXY environment variables
@@ -233,6 +242,9 @@ func NewProvider(cfg Config) (Provider, error) {
 // http.DefaultTransport so it keeps the standard timeouts and connection pool.
 func defaultHTTPClient(proxy string) (*http.Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if tr.ResponseHeaderTimeout == 0 {
+		tr.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
 	if proxy == "" {
 		tr.Proxy = http.ProxyFromEnvironment
 		return &http.Client{Transport: tr}, nil

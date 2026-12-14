@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # actions/checkout v4, pinned by full commit SHA.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # actions/setup-go v5, pinned by full commit SHA.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+
+  # Separate job on purpose: the vulnerability signal must stay visible even
+  # while the test job is red for unrelated pre-existing failures.
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      # Symbol-level vulnerability scan. The golang.org/x/govulncheck vanity
+      # path no longer resolves; the maintained module is golang.org/x/vuln.
+      # Pinned to an exact release for reproducibility.
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -71,3 +71,18 @@ func TestRecursionDepthGuard(t *testing.T) {
 		t.Fatalf("expected depth guard, got %q", res.Flatten())
 	}
 }
+
+// An unset definition mode inherits the parent's live mode (a plan-mode
+// parent must not spawn an ask-mode child that can write); an explicit
+// definition mode still wins; with neither, the explicit default applies.
+func TestResolveModeInheritsParent(t *testing.T) {
+	if got := resolveMode("", permission.ModePlan); got != permission.ModePlan {
+		t.Fatalf("empty def + plan parent = %v, want plan", got)
+	}
+	if got := resolveMode(permission.ModeBypass, permission.ModePlan); got != permission.ModeBypass {
+		t.Fatalf("explicit def should win, got %v", got)
+	}
+	if got := resolveMode("", ""); got != permission.ModeDefault {
+		t.Fatalf("no modes anywhere = %v, want default", got)
+	}
+}

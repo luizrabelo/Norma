@@ -88,7 +88,14 @@ func NewTool(cfg Config) tool.CoreTool {
 			if !ok {
 				return tool.Errorf(fmt.Sprintf("Error: unknown agent_type %q", in.AgentType)), nil
 			}
-			text, err := run(ctx, cfg, def, in.AgentType, in.Prompt, tc.WorkingDir)
+			// A definition without an explicit mode inherits the parent's
+			// live mode (carried on the ToolContext by the harness), never a
+			// silently weaker default.
+			parentMode := permission.Mode("")
+			if tc != nil && tc.PermContext != nil {
+				parentMode = tc.PermContext.Mode
+			}
+			text, err := run(ctx, cfg, def, in.AgentType, in.Prompt, tc.WorkingDir, parentMode)
 			if err != nil {
 				return tool.Errorf("Error: subagent failed: " + err.Error()), nil
 			}
@@ -105,11 +112,24 @@ func Run(ctx context.Context, cfg Config, agentType, prompt, workDir string) (st
 	if !ok {
 		return "", fmt.Errorf("subagent: unknown agent_type %q", agentType)
 	}
-	return run(ctx, cfg, def, agentType, prompt, workDir)
+	return run(ctx, cfg, def, agentType, prompt, workDir, "")
+}
+
+// resolveMode picks the child's permission mode: the definition's explicit
+// mode wins; otherwise the parent's mode is inherited; otherwise the explicit
+// default.
+func resolveMode(defMode, parentMode permission.Mode) permission.Mode {
+	if defMode != "" {
+		return defMode
+	}
+	if parentMode != "" {
+		return parentMode
+	}
+	return permission.ModeDefault
 }
 
 // run executes a subagent to completion and returns its final text.
-func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, workDir string) (string, error) {
+func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, workDir string, parentMode permission.Mode) (string, error) {
 	if cfg.Hooks != nil {
 		if hs, ok := cfg.Hooks.(interface {
 			FireSubagentStart(context.Context, string)
@@ -129,7 +149,7 @@ func run(ctx context.Context, cfg Config, def Definition, agentType, prompt, wor
 		MaxTurns:       def.MaxTurns,
 		WorkingDir:     workDir,
 		AgentID:        agentType,
-		PermissionMode: def.PermissionMode,
+		PermissionMode: resolveMode(def.PermissionMode, parentMode),
 		CanUseTool:     cfg.CanUseTool,
 		Hooks:          cfg.Hooks,
 	}

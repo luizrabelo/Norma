@@ -52,7 +52,48 @@ func TestAskReachesCallback(t *testing.T) {
 }
 
 func TestAllowRuleMatchesParenForm(t *testing.T) {
-	if b := eval(Request{ToolName: "Bash", Ctx: Context{Mode: ModeDefault, Allowed: []string{"Bash(git:*)"}}}); b != Allow {
-		t.Fatalf("paren allow rule should match tool name, got %v", b)
+	// A content-bearing allow rule must fail closed: it only allows when the
+	// spec matches the call content, never on the tool name alone.
+	cases := []struct {
+		input json.RawMessage
+		want  Behavior
+	}{
+		{json.RawMessage(`{"command":"git status"}`), Allow},
+		{json.RawMessage(`{"command":"git"}`), Allow},
+		{json.RawMessage(`{"command":"git\tlog"}`), Allow},
+		{json.RawMessage(`{"command":"gitx status"}`), Deny}, // no Ask callback: falls through to deny
+		{json.RawMessage(`{"command":"rm -rf /"}`), Deny},
+		{nil, Deny}, // no input: content rule cannot match
+		{json.RawMessage(`{"other":1}`), Deny},
+	}
+	for _, tc := range cases {
+		req := Request{ToolName: "Bash", Input: tc.input, Ctx: Context{Mode: ModeDefault, Allowed: []string{"Bash(git:*)"}}}
+		if b := eval(req); b != tc.want {
+			t.Fatalf("input %s: got %v, want %v", tc.input, b, tc.want)
+		}
+	}
+}
+
+func TestAllowRuleGlobSpec(t *testing.T) {
+	req := Request{ToolName: "Bash", Input: json.RawMessage(`{"command":"npm test -- --watch"}`),
+		Ctx: Context{Mode: ModeDefault, Allowed: []string{"Bash(npm test*)"}}}
+	if b := eval(req); b != Allow {
+		t.Fatalf("glob allow rule should match, got %v", b)
+	}
+	req.Input = json.RawMessage(`{"command":"npmx test"}`)
+	if b := eval(req); b == Allow {
+		t.Fatalf("glob allow rule must not match unrelated command")
+	}
+}
+
+func TestDenyRuleContentMatches(t *testing.T) {
+	req := Request{ToolName: "Bash", Input: json.RawMessage(`{"command":"rm -rf /tmp/x"}`),
+		Ctx: Context{Mode: ModeBypass, Disallowed: []string{"Bash(rm:*)"}}}
+	if b := eval(req); b != Deny {
+		t.Fatalf("content deny rule must beat bypass, got %v", b)
+	}
+	req.Input = json.RawMessage(`{"command":"git status"}`)
+	if b := eval(req); b != Allow {
+		t.Fatalf("non-matching deny spec must not deny, got %v", b)
 	}
 }

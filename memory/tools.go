@@ -65,8 +65,12 @@ func RecordTool(s *Store) tool.CoreTool {
 		},
 		ReadOnly:   func(json.RawMessage) bool { return false },
 		Concurrent: func(json.RawMessage) bool { return false },
+		// Persisting a memory is a cross-session mutation (it will be
+		// auto-injected into future sessions), so it requires host approval in
+		// default mode instead of auto-allowing. Hosts may allow-rule
+		// "RecordMemory" to opt back into silent recording.
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
-			return permission.Allowed()
+			return permission.AskUser("Record a persistent memory?")
 		},
 		Run: func(_ context.Context, input json.RawMessage, _ *tool.ToolContext) (tool.Result, error) {
 			var in struct {

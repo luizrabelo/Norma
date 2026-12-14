@@ -20,12 +20,19 @@ func ShellSessionTools() []CoreTool {
 	return []CoreTool{NewShellOpen(), NewShellSend(), NewShellRead(), NewShellClose(), NewShellList()}
 }
 
-func sessTool(name, desc string, schema map[string]any, readOnly bool, run func(context.Context, json.RawMessage, *ToolContext) (Result, error)) CoreTool {
+// sessTool builds an interactive-shell tool. askMsg != "" makes the tool's own
+// permission verdict AskUser (host approval required in default mode): opening
+// a PTY session and sending input to it execute commands, so they must not
+// auto-allow the way the read/close/list control operations do.
+func sessTool(name, desc string, schema map[string]any, readOnly bool, askMsg string, run func(context.Context, json.RawMessage, *ToolContext) (Result, error)) CoreTool {
 	return Build(Spec{
 		Name: name, Description: desc, Schema: schema,
 		ReadOnly:   func(json.RawMessage) bool { return readOnly },
 		Concurrent: func(json.RawMessage) bool { return false },
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			if askMsg != "" {
+				return permission.AskUser(askMsg)
+			}
 			return permission.Allowed()
 		},
 		Run: run,
@@ -86,7 +93,7 @@ func NewShellOpen() CoreTool {
 		"quiet_ms":         intProp("可选：静默多少毫秒算完成(默认 8000)"),
 		"startup_grace_ms": intProp("可选：启动宽限毫秒，此期间不触发静默判定(默认 15000)"),
 	}, "command")
-	return sessTool("shell_open", desc, schema, false, func(ctx context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
+	return sessTool("shell_open", desc, schema, false, "Open an interactive shell session running this command?", func(ctx context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
 		m, errR := sessManager(tc)
 		if errR != nil {
 			return *errR, nil
@@ -177,7 +184,7 @@ func NewShellSend() CoreTool {
 		"quiet_ms":     intProp("可选：静默判定阈值毫秒(默认 8000)"),
 		"timeout_ms":   intProp("可选：wait 的硬超时毫秒(默认 120000)"),
 	}, "session_id")
-	return sessTool("shell_send", desc, schema, false, func(ctx context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
+	return sessTool("shell_send", desc, schema, false, "Send input to the interactive shell session?", func(ctx context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
 		m, errR := sessManager(tc)
 		if errR != nil {
 			return *errR, nil
@@ -260,7 +267,7 @@ func NewShellRead() CoreTool {
 		"drain":        boolProp("stream: true=返回自上次以来全部原始流(忽略上限)"),
 	}, "session_id")
 	// per-session read cursor kept here (tool-side) so unspecified reads continue.
-	return sessTool("shell_read", desc, schema, true, func(_ context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
+	return sessTool("shell_read", desc, schema, true, "", func(_ context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
 		m, errR := sessManager(tc)
 		if errR != nil {
 			return *errR, nil
@@ -309,7 +316,7 @@ func NewShellRead() CoreTool {
 // NewShellClose 关闭会话。
 func NewShellClose() CoreTool {
 	schema := obj(map[string]any{"session_id": strProp("会话 id")}, "session_id")
-	return sessTool("shell_close", "关闭一个交互会话(杀掉进程、释放 PTY)。", schema, false, func(_ context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
+	return sessTool("shell_close", "关闭一个交互会话(杀掉进程、释放 PTY)。", schema, false, "", func(_ context.Context, in json.RawMessage, tc *ToolContext) (Result, error) {
 		m, errR := sessManager(tc)
 		if errR != nil {
 			return *errR, nil
@@ -333,7 +340,7 @@ func NewShellClose() CoreTool {
 
 // NewShellList 列出会话。
 func NewShellList() CoreTool {
-	return sessTool("shell_list", "列出当前所有交互会话及状态。", obj(map[string]any{}), true, func(_ context.Context, _ json.RawMessage, tc *ToolContext) (Result, error) {
+	return sessTool("shell_list", "列出当前所有交互会话及状态。", obj(map[string]any{}), true, "", func(_ context.Context, _ json.RawMessage, tc *ToolContext) (Result, error) {
 		m, errR := sessManager(tc)
 		if errR != nil {
 			return *errR, nil
